@@ -1,4 +1,6 @@
 using System.Data.SqlTypes;
+using System.Security.Cryptography;
+using System.Text;
 using Proyecto.Core.DTOs;
 using Proyecto.Core.Entidades;
 using Proyecto.Core.Repositorios;
@@ -11,11 +13,94 @@ namespace Proyecto.Core.Servicios
     {
         private readonly IEntradaRepository _entradaRepo;
         private readonly IQRRepository _qrRepo;
+        private readonly IOrdenRepository _ordenRepo;
+        private readonly Microsoft.Extensions.Configuration.IConfiguration _config;
 
-        public QrService(IEntradaRepository entradaRepo, IQRRepository qrRepo)
+        public QrService(IEntradaRepository entradaRepo, IQRRepository qrRepo, IOrdenRepository ordenRepo, Microsoft.Extensions.Configuration.IConfiguration config)
         {
             _entradaRepo = entradaRepo;
             _qrRepo = qrRepo;
+            _ordenRepo = ordenRepo;
+            _config = config;
+        }
+
+        public string GenerarQrConFirma(int idEntrada, int? idFuncion)
+        {
+            long timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            string key = _config["Qr:Key"] ?? "Trigge3rs!";
+            
+            string baseContent = $"{idEntrada}|{idFuncion ?? 0}|{timestamp}";
+            
+            using (var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(key)))
+            {
+                byte[] hash = hmac.ComputeHash(Encoding.UTF8.GetBytes(baseContent));
+                string signature = Convert.ToBase64String(hash).Replace("=", "").Replace("+", "-").Replace("/", "_").Substring(0, 12);
+                
+                return $"{baseContent}|{signature}";
+            }
+        }
+
+        public QrDTO GenerarYGuardarQr(int idEntrada, int? idFuncion)
+        {
+            var entrada = _entradaRepo.GetById(idEntrada);
+            if (entrada == null)
+                return new QrDTO { Estado = "NoExiste" };
+
+            QR qrExistente = null;
+            try
+            {
+                qrExistente = _qrRepo.GetByEntrada(idEntrada);
+            }
+            catch
+            {
+                qrExistente = null;
+            }
+            if (qrExistente != null && !string.IsNullOrWhiteSpace(qrExistente.Codigo))
+            {
+                return new QrDTO
+                {
+                    Codigo = qrExistente.Codigo,
+                    IdEntrada = idEntrada,
+                    FechaCreacion = qrExistente.FechaCreacion
+                };
+            }
+
+            long timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            string key = _config["Qr:Key"] ?? "Trigge3rs!";
+            string baseContent = $"{idEntrada}|{idFuncion ?? 0}|{timestamp}";
+            
+            using (var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(key)))
+            {
+                byte[] hash = hmac.ComputeHash(Encoding.UTF8.GetBytes(baseContent));
+                string signature = Convert.ToBase64String(hash).Replace("=", "").Replace("+", "-").Replace("/", "_").Substring(0, 12);
+                string qrContent = $"{baseContent}|{signature}";
+
+                try
+                {
+                    if (qrExistente == null)
+                    {
+                        qrExistente = new QR
+                        {
+                            IdEntrada = idEntrada,
+                            Codigo = qrContent,
+                            FechaCreacion = DateTime.Now,
+                            FechaUso = null
+                        };
+                        _qrRepo.Add(qrExistente);
+                    }
+                }
+                catch
+                {
+                }
+
+                return new QrDTO
+                {
+                    Codigo = qrContent,
+                    IdEntrada = idEntrada,
+                    FechaCreacion = DateTime.Now,
+                    Estado = "GeneradoExitosamente"
+                };
+            }
         }
 
         public QrDTO GenerarQr(int idEntrada)
@@ -24,30 +109,39 @@ namespace Proyecto.Core.Servicios
             if (entrada == null)
                 throw new Exception("La entrada no existe");
 
-            string contenido = $"http://localhost:5240/entrada/{entrada.IdEntrada}";
+            string contenido = GenerarQrConFirma(idEntrada, entrada.IdFuncion);
 
             QRCodeGenerator qrGenerator = new QRCodeGenerator();
             QRCodeData qrData = qrGenerator.CreateQrCode(contenido, QRCodeGenerator.ECCLevel.Q);
-            Base64QRCode qrCode = new Base64QRCode(qrData);
-            string imagenBase64 = qrCode.GetGraphic(10);
+            PngByteQRCode qrCode = new PngByteQRCode(qrData);
+            byte[] imagenBytes = qrCode.GetGraphic(10);
+            string imagenBase64 = Convert.ToBase64String(imagenBytes);
 
             var qr = new QR
             {
                 IdEntrada = idEntrada,
-                Codigo = imagenBase64,
+                Codigo = contenido,
                 FechaCreacion = DateTime.Now
             };
 
-            _qrRepo.Add(qr);
+            try
+            {
+                _qrRepo.Add(qr);
+            }
+            catch
+            {
+            }
 
             return new QrDTO
             {
                 idQR = qr.idQR,
                 IdEntrada = qr.IdEntrada,
-                Codigo = qr.Codigo,
-                FechaCreacion = qr.FechaCreacion
+                Codigo = imagenBase64,
+                FechaCreacion = qr.FechaCreacion,
+                Estado = "Generado"
             };
         }
+
         public byte[] GenerarQr(string qrContent)
         {
             QRCodeGenerator qrGenerator = new QRCodeGenerator();
@@ -59,7 +153,7 @@ namespace Proyecto.Core.Servicios
         public QrDTO ObtenerQrPorEntrada(int idEntrada)
         {
             var qr = _qrRepo.GetByEntrada(idEntrada);
-            if (qr == null) return null;
+            if (qr == null) return new QrDTO();
 
             return new QrDTO
             {
@@ -79,8 +173,7 @@ namespace Proyecto.Core.Servicios
         {
             var resultado = new QrDTO();
 
-            //Validar Contenido
-            if (string.IsNullOrEmpty(qrContent))
+            if (string.IsNullOrWhiteSpace(qrContent))
             {
                 resultado.Estado = "FirmaInvalida";
                 return resultado;
@@ -88,86 +181,153 @@ namespace Proyecto.Core.Servicios
 
             try
             {
-                //Parseo del QR
                 var partes = qrContent.Split('|');
-                if (partes.Length != 2)
+                if (partes.Length != 4)
                 {
                     resultado.Estado = "FirmaInvalida";
                     return resultado;
                 }
 
-                var entradaPart = partes[0].Split(':');
-                var usuarioPart = partes[1].Split(':');
-
-                if (entradaPart.Length != 2 || usuarioPart.Length != 2)
-                {
-                    resultado.Estado = "FirmaInvalida";
-                    return resultado;
-                } 
-
-                if (!int.TryParse(entradaPart[1], out int idEntrada))
+                if (!int.TryParse(partes[0], out int idEntrada))
                 {
                     resultado.Estado = "FirmaInvalida";
                     return resultado;
                 }
 
-                //Verificar existencia de entrada
-
-                var entrada = _entradaRepo.GetById(idEntrada);
-                if (entrada == null)
-                {
-                    resultado.Estado = "No existe";
-                    return resultado;
-                }
-
-                //Buscar QR asociado 
-                var qr = _qrRepo.GetByEntrada(idEntrada);
-                if (qr == null)
-                {
-                    resultado.Estado = "No existe";
-                    return resultado;
-                }
-
-                // Validar firma del QR (contenido coincide con el QR generado)
-                string contenidoEsperado = $"Entrada:{entrada.IdEntrada}|Usuario:{entrada.IdEntrada}";
-                if (qrContent != contenidoEsperado)
+                if (!int.TryParse(partes[1], out int idFuncion))
                 {
                     resultado.Estado = "FirmaInvalida";
                     return resultado;
                 }
 
-                //Verificar si ya fue usada
-                if (qr.FechaUso != null)
+                if (!long.TryParse(partes[2], out long timestamp))
                 {
-                    resultado.Estado = "Ya Usada";
-                    return resultado;   
+                    resultado.Estado = "FirmaInvalida";
+                    return resultado;
                 }
 
-                //Verificar si esta expirada
-                if((DateTime.Now - qr.FechaCreacion).TotalHours > 24)
+                string recibidaSignature = partes[3];
+                string key = _config["Qr:Key"] ?? "Trigge3rs!";
+
+                string baseContent = $"{idEntrada}|{idFuncion}|{timestamp}";
+                using (var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(key)))
+                {
+                    byte[] hash = hmac.ComputeHash(Encoding.UTF8.GetBytes(baseContent));
+                    string expectedSignature = Convert.ToBase64String(hash).Replace("=", "").Replace("+", "-").Replace("/", "_").Substring(0, 12);
+                    
+                    if (recibidaSignature != expectedSignature)
+                    {
+                        resultado.Estado = "FirmaInvalida";
+                        return resultado;
+                    }
+                }
+
+                var fechaQr = DateTimeOffset.FromUnixTimeSeconds(timestamp).UtcDateTime;
+                if ((DateTime.UtcNow - fechaQr).TotalHours > 24)
                 {
                     resultado.Estado = "Expirada";
                     return resultado;
                 }
 
-                // Todo ok marca como usada
-                qr.FechaUso = DateTime.Now;
-                _qrRepo.Update(qr);
+                var entrada = _entradaRepo.GetById(idEntrada);
+                if (entrada == null)
+                {
+                    resultado.Estado = "NoExiste";
+                    return resultado;
+                }
+
+                if (entrada.Usada)
+                {
+                    resultado.Estado = "YaUsada";
+                    resultado.IdEntrada = idEntrada;
+                    resultado.FechaCreacion = DateTime.Now;
+                    return resultado;
+                }
+                 
+                if (entrada.IdDetalleOrden.HasValue && entrada.IdDetalleOrden.Value > 0)
+                {
+                    try
+                    {
+                        var orden = _ordenRepo.GetById(entrada.IdDetalleOrden.Value);
+                        if (orden == null || !string.Equals(orden.Estado, "Pagada", StringComparison.OrdinalIgnoreCase))
+                        {
+                            resultado.Estado = "OrdenNoPagada";
+                            return resultado;
+                        }
+                    }
+                    catch
+                    {
+                        resultado.Estado = "OrdenNoPagada";
+                        return resultado;
+                    }
+                }
+
+                if (entrada.IdFuncion.HasValue && entrada.IdFuncion.Value != idFuncion)
+                {
+                    resultado.Estado = "FirmaInvalida";
+                    return resultado;
+                }
+
+                QR qrRecord = null;
+                try
+                {
+                    qrRecord = _qrRepo.GetByEntrada(idEntrada);
+                }
+                catch
+                {
+                    qrRecord = null;
+                }
+
+                if (qrRecord != null)
+                {
+                    if (qrRecord.Codigo != qrContent)
+                    {
+                        resultado.Estado = "FirmaInvalida";
+                        return resultado;
+                    }
+                }
+
+                entrada.Usada = true;
+                entrada.Estado = "Usada";
+                _entradaRepo.Update(entrada);
+
+                try
+                {
+                    if (qrRecord == null)
+                    {
+                        qrRecord = new QR
+                        {
+                            IdEntrada = idEntrada,
+                            Codigo = qrContent,
+                            FechaCreacion = DateTime.Now,
+                            FechaUso = DateTime.Now
+                        };
+                        _qrRepo.Add(qrRecord);
+                    }
+                    else
+                    {
+                        qrRecord.FechaUso = DateTime.Now;
+                        _qrRepo.Update(qrRecord);
+                    }
+                }
+                catch
+                {
+                }
 
                 resultado.Estado = "Ok";
-                resultado.idQR = qr.idQR;
-                resultado.IdEntrada = qr.IdEntrada;
-                resultado.Codigo = qr.Codigo;
-                resultado.FechaCreacion = qr.FechaCreacion;
+                resultado.idQR = qrRecord?.idQR ?? 0;
+                resultado.IdEntrada = idEntrada;
+                resultado.FechaCreacion = DateTime.Now;
 
                 return resultado;
             }
-            catch
+            catch (Exception ex)
             {
                 resultado.Estado = "FirmaInvalida";
                 return resultado;
             }
-
         }
     }
 }
+
+

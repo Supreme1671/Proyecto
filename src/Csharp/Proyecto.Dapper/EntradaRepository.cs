@@ -61,7 +61,7 @@ namespace Proyecto.Core.Repositorios.ReposDapper
         }
        public int Add(Entrada entrada)
 {
-    using var connection = new MySqlConnection(_connectionString);
+    using var connection = Connection;
     connection.Open();
 
     var sql = @"

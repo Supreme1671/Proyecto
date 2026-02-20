@@ -1,0 +1,239 @@
+@startuml EventoQRSystem
+!define ABSTRACT_COLOR #E1F5FE
+!define ENTITY_COLOR #FFF9C4
+!define ENUM_COLOR #F8BBD0
+
+skinparam backgroundColor #FFFFFF
+skinparam classBackgroundColor #FFFACD
+skinparam classBorderColor #333333
+
+' ============ ENUMS ============
+enum EstadoEvento {
+  Activo
+  Publicado
+  Cancelado
+}
+
+enum EstadoFuncion {
+  Activo
+  Cancelada
+}
+
+enum EstadoOrden {
+  Creada
+  Pagada
+  Cancelada
+}
+
+enum EstadoEntrada {
+  Disponible
+  Vendida
+  Usada
+  Anulada
+}
+
+enum EstadoQR {
+  Ok
+  YaUsada
+  Expirada
+  FirmaInvalida
+  NoExiste
+}
+
+enum Rol {
+  Administrador
+  Organizador
+  Cliente
+  ControlAcceso
+}
+
+' ============ ENTIDADES PRINCIPALES ============
+
+class Local {
+  - idLocal: int (PK)
+  - Nombre: string
+  - Direccion: string
+  - Capacidad: int
+  - Telefono: string
+}
+
+class Sector {
+  - idSector: int (PK)
+  - idLocal: int (FK)
+  - Nombre: string
+  - Capacidad: int
+  - Precio: decimal
+}
+
+class Evento {
+  - idEvento: int (PK)
+  - Nombre: string
+  - Fecha: DateTime
+  - Tipo: string
+  - Descripcion: string
+  - idLocal: int (FK)
+  - Estado: EstadoEvento
+  - Activo: bool
+}
+
+class Funcion {
+  - idFuncion: int (PK)
+  - idEvento: int (FK)
+  - FechaHora: DateTime
+  - idLocal: int (FK)
+  - Estado: EstadoFuncion
+  - Activo: bool
+  --
+  Regla: Función solo se publica
+          si existe Tarifa con Stock > 0
+}
+
+class Tarifa {
+  - idTarifa: int (PK)
+  - idFuncion: int (FK)
+  - idSector: int (FK)
+  - idEvento: int (FK)
+  - Precio: decimal
+  - Stock: int
+  - StockReservado: int (optional)
+  - Activo: bool
+  - Descripcion: string
+}
+
+class Cliente {
+  - idCliente: int (PK)
+  - Nombre: string
+  - Email: string
+  - Telefono: string
+  - FechaRegistro: DateTime
+}
+
+class Orden {
+  - idOrden: int (PK)
+  - idCliente: int (FK)
+  - Fecha: DateTime
+  - Estado: EstadoOrden
+  - Total: decimal
+  - FechaReservaExpira: DateTime (optional, TTL 15min)
+  --
+  Regla: Al crear, reservar stock por 15 min.
+  Regla: Al pagar, generar Entradas + QR.
+}
+
+class DetalleOrden {
+  - IdDetalleOrden: int (PK)
+  - idOrden: int (FK)
+  - IdTarifa: int (FK)
+  - IdFuncion: int (FK)
+  - IdEvento: int (FK)
+  - Cantidad: int
+  - PrecioUnitario: decimal
+}
+
+class Entrada {
+  - IdEntrada: int (PK)
+  - IdDetalleOrden: int (FK)
+  - IdTarifa: int (FK)
+  - IdFuncion: int (FK)
+  - IdCliente: int (FK)
+  - Numero: string
+  - Precio: decimal
+  - Usada: bool ⚡
+  - Anulada: bool
+  - Estado: EstadoEntrada
+  --
+  Regla: Usada = true ↔ Estado = "Usada"
+  Regla: Primer escaneo → Usada:=true
+  Regla: Reescaneo → Estado:=YaUsada (sin cambiar DB)
+}
+
+class QR {
+  - idQR: int (PK)
+  - IdEntrada: int (FK, 1:1)
+  - Codigo: string (formato: idEntrada|idFuncion|timestamp|HMAC)
+  - FechaCreacion: DateTime
+  - FechaUso: DateTime (nullable)
+  - FechaExpiracion: DateTime
+  --
+  Regla: Validación = Verificar HMAC + Timestamp
+  Regla: Ventana: ±30min alrededor de Funcion.FechaHora
+}
+
+class Usuario {
+  - idUsuario: int (PK)
+  - Nombre: string
+  - Email: string
+  - Contrasena: string (hash)
+  - Rol: Rol
+  - FechaCreacion: DateTime
+  - Activo: bool
+}
+
+class Token {
+  - idToken: int (PK)
+  - idUsuario: int (FK)
+  - Valor: string (JWT)
+  - FechaCreacion: DateTime
+  - FechaExpiracion: DateTime
+  - Revocado: bool
+}
+
+' ============ RELACIONES ============
+
+Local "1" *-- "0..*" Sector : contiene
+Local "1" *-- "0..*" Evento : alberga
+Local "1" *-- "0..*" Funcion : usa
+
+Evento "1" *-- "0..*" Funcion : define
+Evento "1" *-- "0..*" Tarifa : ofrece
+
+Funcion "1" *-- "0..*" Tarifa : asigna
+Funcion "1" *-- "0..*" Entrada : genera
+
+Sector "1" *-- "0..*" Tarifa : ubica
+
+Cliente "1" *-- "0..*" Orden : realiza
+Cliente "1" *-- "0..*" Entrada : compra
+
+Orden "1" *-- "1..*" DetalleOrden : contiene
+DetalleOrden "1" *-- "1..*" Entrada : genera
+
+Tarifa "1" *-- "0..*" Entrada : precifica
+
+Entrada "1" -- "0..1" QR : genera (lazy, al pagar)
+
+Usuario "1" -- "0..*" Token : autentifica
+
+Funcion -- EstadoFuncion
+Orden -- EstadoOrden
+Evento -- EstadoEvento
+Entrada -- EstadoEntrada
+Usuario -- Rol
+
+note right of Entrada
+  ⚡ **REGLA CRÍTICA**:
+  Usada es fuente de verdad
+  para control de acceso.
+  Estado es estado comercial.
+  Ambos deben sincronizarse.
+end note
+
+note right of QR
+  Formato seguro con HMAC-SHA256:
+  "{idEntrada}|{idFuncion}|{timestamp}|{signature}"
+  
+  Validación rechaza si:
+  - Firma inválida
+  - Timestamp fuera de ventana 24h
+  - Entrada ya usada (Usada==true)
+  - Fuera de ventana función (±30min)
+end note
+
+note right of Orden
+  Ciclo de vida:
+  1. Creada → reserva stock (15 min)
+  2. Pagada → genera Entradas + QR
+  3. Cancelada → libera stock + reembolso
+end note
+
+@enduml

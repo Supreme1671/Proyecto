@@ -1,0 +1,103 @@
+@startuml CasosUsoSistemaEntradasQR
+!define ACTOR_COLOR #E1F5FE
+!define USECASE_COLOR #FFF9C4
+
+skinparam backgroundColor #FFFFFF
+skinparam actorBackgroundColor ACTOR_COLOR
+skinparam usecaseBackgroundColor USECASE_COLOR
+
+actor "Administrador" as Admin
+actor "Organizador" as Org
+actor "Cliente" as Cli
+actor "Control de Acceso" as Ctrl
+
+rectangle "Sistema de Gestión de Entradas QR" {
+    usecase "Crear Local" as UC1
+    usecase "Crear Sector" as UC2
+    usecase "Crear Evento" as UC3
+    usecase "Crear Función" as UC4
+    usecase "Crear Tarifa" as UC5
+    usecase "Registrar Cliente" as UC6
+    usecase "Crear Orden de Compra" as UC7
+    usecase "Pagar Orden" as UC8
+    usecase "Generar Entrada" as UC9
+    usecase "Generar QR de Entrada" as UC10
+    usecase "Validar QR en Puerta" as UC11
+    usecase "Anular Entrada" as UC12
+    usecase "Cancelar Evento/Función" as UC13
+    usecase "Autenticar Usuario" as UC14
+    usecase "Asignar Roles" as UC15
+}
+
+Admin --> UC1
+Admin --> UC2
+Admin --> UC3
+Admin --> UC4
+Admin --> UC5
+Admin --> UC6
+Admin --> UC14
+Admin --> UC15
+
+Org --> UC3
+Org --> UC4
+Org --> UC5
+Org --> UC13
+
+Cli --> UC6
+Cli --> UC7
+Cli --> UC8
+Cli --> UC9
+Cli --> UC10
+Cli --> UC12
+
+Ctrl --> UC11
+
+note right of UC7
+    **Descripción UC7: Crear Orden de Compra**
+    - Actor: Cliente
+    - Precondición: Cliente autenticado, función con stock > 0
+    - Postcondición: Orden creada, stock reservado por 15 min
+    - Flujo principal: Seleccionar función/tarifa, crear orden, reservar stock
+end note
+
+note right of UC8
+    **Descripción UC8: Pagar Orden**
+    - Actor: Cliente
+    - Precondición: Orden en estado "Creada"
+    - Postcondición: Orden "Pagada", entradas generadas con QR
+    - Flujo principal: Procesar pago, emitir entradas
+end note
+
+note right of UC10
+    **Descripción UC10: Generar QR de Entrada**
+    - Actor: Cliente/Sistema
+    - Precondición: Entrada pagada
+    - Postcondición: QR generado con firma HMAC
+    - Flujo principal: Crear QR con idEntrada|idFuncion|timestamp|firma
+end note
+
+note right of UC11
+    **Descripción UC11: Validar QR en Puerta**
+    - Actor: Control de Acceso
+    - Precondición: QR escaneado
+    - Postcondición: Estado "Ok" o "YaUsada/Expirada/etc."
+    - Flujo principal: Verificar firma, timestamp, estado de entrada
+end note
+
+note right of UC14
+    **Descripción UC14: Autenticar Usuario**
+    - Actor: Cualquiera
+    - Precondición: Credenciales válidas
+    - Postcondición: Token JWT generado
+    - Flujo principal: Login, validar credenciales, devolver token
+end note
+
+note right of UC15
+    **Descripción UC15: Asignar Roles**
+    - Actor: Administrador
+    - Precondición: Usuario registrado
+    - Postcondición: Rol asignado
+    - Flujo principal: Seleccionar usuario, asignar rol
+end note
+@enduml</content>
+<parameter name="filePath">c:\Users\Leito\Documents\GitHub\Proyecto\CASOS_USO_UML.puml

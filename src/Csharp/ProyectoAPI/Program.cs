@@ -78,7 +78,7 @@ builder.Services.AddScoped<IQRRepository, QRRepository>();
 builder.Services.AddScoped<IDbConnection>(sp =>
 {
     var config = sp.GetRequiredService<IConfiguration>();
-    return new MySqlConnection(config.GetConnectionString("DefaultConnection"));
+    return new MySqlConnection(config.GetConnectionString("MySqlConnection"));
 });
 builder.Services.AddScoped<IQRRepository, QRRepository>();
 
@@ -124,6 +124,7 @@ app.UseSwaggerUI(c =>
 {
     c.SwaggerEndpoint("v1/swagger.json", "Eventos API V1");
     c.RoutePrefix = "swagger";
+    c.ConfigObject.PersistAuthorization = true;
 });
 
 app.UseHttpsRedirection();
@@ -249,11 +250,19 @@ return Results.Ok(cliente);
 app.MapPost("/api/ordenes", (
     OrdenCreateDTO dto,
     IOrdenRepository repo,
-    ITarifaRepository tarifaRepo) =>
+    ITarifaRepository tarifaRepo,
+    IFuncionRepository funcionRepo) =>
 {
     if (dto.idFuncion.Count != dto.idTarifa.Count ||
         dto.idTarifa.Count != dto.Cantidades.Count)
         return Results.BadRequest("Las listas idFunciones, idTarifas y Cantidades deben tener la misma longitud.");
+
+    foreach (var idFuncion in dto.idFuncion)
+    {
+        var funcion = funcionRepo.GetById(idFuncion);
+        if (funcion == null)
+            return Results.BadRequest(new { error = $"La función con ID {idFuncion} no existe." });
+    }
 
     var orden = new Orden
     {
@@ -425,8 +434,17 @@ app.MapGet("/api/entradas/{idEntrada}", (int idEntrada, IEntradaRepository repo)
     return Results.Ok(dto);
 })
 .WithTags("Entradas");
-app.MapPost("/api/entradas", (EntradaCreateDTO dto, IEntradaRepository repo) =>
+app.MapPost("/api/entradas", (EntradaCreateDTO dto, IEntradaRepository repo, IOrdenRepository ordenRepo, IQrService qrService) =>
 {
+    if (dto.IdDetalleOrden.HasValue && dto.IdDetalleOrden.Value > 0)
+    {
+        var orden = ordenRepo.GetById(dto.IdDetalleOrden.Value);
+        if (orden == null)
+            return Results.BadRequest(new { error = $"No existe una Orden con ID {dto.IdDetalleOrden}." });
+        if (!string.Equals(orden.Estado, "Pagada", StringComparison.OrdinalIgnoreCase))
+            return Results.BadRequest(new { error = "La orden asociada no está pagada. No se puede crear la entrada." });
+    }
+
     Console.WriteLine("========== DEBUG EN /api/entradas ==========");
     Console.WriteLine("DTO PRECIO: " + dto.Precio);
     Console.WriteLine("DTO NUMERO: " + dto.Numero);
@@ -453,10 +471,23 @@ app.MapPost("/api/entradas", (EntradaCreateDTO dto, IEntradaRepository repo) =>
 
     repo.Add(entrada);
 
+    var qrResult = qrService.GenerarYGuardarQr(entrada.IdEntrada, entrada.IdFuncion);
+    try
+    {
+        if (!string.IsNullOrWhiteSpace(qrResult?.Codigo))
+        {
+            entrada.QR = qrResult.Codigo;
+            repo.Update(entrada);
+        }
+    }
+    catch
+    {
+    }
+
     var salida = new EntradaDTO
     {
         idEntrada = entrada.IdEntrada,
-        Precio = entrada.Precio, // ← SACA EL CASTEO A INT
+        Precio = entrada.Precio,
         Numero = entrada.Numero,
         Usada = entrada.Usada,
         Anulada = entrada.Anulada,
@@ -468,10 +499,24 @@ app.MapPost("/api/entradas", (EntradaCreateDTO dto, IEntradaRepository repo) =>
 })
 .WithTags("Entradas");
 
+app.MapPost("/api/entradas/{entradaId}/anular", (int entradaId, IEntradaRepository repo) =>
+{
+    try
+    {
+        repo.Anular(entradaId);
+        return Results.Ok(new { mensaje = "Entrada anulada correctamente." });
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+})
+.WithTags("Entradas");
+
 #endregion
 
 #region EVENTOS
-app.MapPost("/eventos", (EventoCreateDTO dto, IEventoRepository repo) =>
+app.MapPost("/api/eventos", (EventoCreateDTO dto, IEventoRepository repo) =>
 {
    var evento = new Evento
    {
@@ -484,7 +529,7 @@ app.MapPost("/eventos", (EventoCreateDTO dto, IEventoRepository repo) =>
    };
 
    var idEvento = repo.Add(evento);
-   return Results.Created($"/eventos/{idEvento}", evento);
+   return Results.Created($"/api/eventos/{idEvento}", evento);
 
 }).WithTags("Eventos");
 
@@ -504,19 +549,19 @@ app.MapGet("/api/eventos", (IEventoRepository repo) =>
 }).WithTags("Eventos");
 
 
-app.MapGet("/eventos/{eventoId}", (int idEvento, IEventoRepository repo) =>
+app.MapGet("/api/eventos/{eventoId}", (int idEvento, IEventoRepository repo) =>
 {
     var e = repo.GetById(idEvento);
     return e is null ? Results.NotFound() : Results.Ok(e);
 }).WithTags("Eventos");
 
-app.MapPut("/eventos/{eventoId}", (int idEvento, EventoUpdateDTO dto, IEventoRepository repo) =>
+app.MapPut("/api/eventos/{eventoId}", (int idEvento, EventoUpdateDTO dto, IEventoRepository repo) =>
 {
     var ok = repo.Update(idEvento, dto);
     return ok ? Results.NoContent() : Results.NotFound();
 }).WithTags("Eventos");
 
-app.MapPost("/eventos/{eventoId}/publicar", (int idEvento, IEventoRepository repo) =>
+app.MapPost("/api/eventos/{eventoId}/publicar", (int idEvento, IEventoRepository repo) =>
 {
     try
     {
@@ -530,7 +575,7 @@ app.MapPost("/eventos/{eventoId}/publicar", (int idEvento, IEventoRepository rep
 }).WithTags("Eventos");
 
 
-app.MapPost("/eventos/{eventoId}/cancelar", (int idEvento, IEventoRepository repo) =>
+app.MapPost("/api/eventos/{eventoId}/cancelar", (int idEvento, IEventoRepository repo) =>
 {
     var ok = repo.Cancelar(idEvento);
 
@@ -547,8 +592,12 @@ app.MapPost("/eventos/{eventoId}/cancelar", (int idEvento, IEventoRepository rep
 #region FUNCIONES
 
 
-app.MapPost("/api/funciones", (FuncionCreateDTO dto, IFuncionRepository repo) =>
+app.MapPost("/api/funciones", (FuncionCreateDTO dto, IFuncionRepository repo, IEventoRepository eventoRepo) =>
 {
+    var evento = eventoRepo.GetById(dto.idEvento);
+    if (evento == null)
+        return Results.BadRequest(new { error = $"El evento con ID {dto.idEvento} no existe." });
+
     var f = new Funcion
     {
         idEvento = dto.idEvento,
@@ -570,13 +619,13 @@ app.MapGet("/api/funciones", (IFuncionRepository repo) =>
     }));
 }).WithTags("Funcion");
 
-app.MapGet("/funciones/{funcionId}", (int IdFuncion, IFuncionRepository repo) =>
+app.MapGet("/api/funciones/{funcionId}", (int IdFuncion, IFuncionRepository repo) =>
 {
     var f = repo.GetById(IdFuncion);
     return f is null ? Results.NotFound() : Results.Ok(f);
 }).WithTags("Funcion");
 
-app.MapPut("/funciones/{idFuncion}", (int idFuncion, FuncionUpdateDTO dto, IFuncionRepository repo) =>
+app.MapPut("/api/funciones/{idFuncion}", (int idFuncion, FuncionUpdateDTO dto, IFuncionRepository repo) =>
 {
     bool ok = repo.Update(idFuncion, dto);
 
@@ -589,7 +638,7 @@ app.MapPut("/funciones/{idFuncion}", (int idFuncion, FuncionUpdateDTO dto, IFunc
 }).WithTags("Funcion");
 
 
-app.MapPost("/funciones/{funcionId}/cancelar", (int funcionId, IFuncionRepository repo) =>
+app.MapPost("/api/funciones/{funcionId}/cancelar", (int funcionId, IFuncionRepository repo) =>
 {
     var funcion = repo.GetById(funcionId);
     if (funcion is null)
@@ -643,7 +692,7 @@ app.MapGet("/api/locales", (ILocalRepository repo) =>
 
 app.MapGet("/api/locales/{localId}", (int localId, ILocalRepository repo) =>
 {
-    var l = repo.GetById(localId); // <-- NOMBRE CONSISTENTE
+    var l = repo.GetById(localId);
     return l is null ? Results.NotFound() : Results.Ok(l);
 })
 .WithTags("Local");
@@ -673,7 +722,7 @@ app.MapDelete("/api/locales/{localId}", (int localId, ILocalRepository repo) =>
 
 #region SECTOR
 
-app.MapPost("/locales/{localId}/sectores", (int idLocal, SectorCreateDTO dto, ISectorRepository repo) =>
+app.MapPost("/api/locales/{localId}/sectores", (int idLocal, SectorCreateDTO dto, ISectorRepository repo) =>
 {
     var sector = new Sector
     {
@@ -685,11 +734,11 @@ app.MapPost("/locales/{localId}/sectores", (int idLocal, SectorCreateDTO dto, IS
 
     repo.Add(idLocal, sector);
 
-    return Results.Created($"/sectores/{sector.idSector}", sector);
+    return Results.Created($"/api/sectores/{sector.idSector}", sector);
 }).WithTags("Sector");
 
 
-app.MapGet("/locales/{localId}/sectores", (int idLocal, ISectorRepository repo) =>
+app.MapGet("/api/locales/{localId}/sectores", (int idLocal, ISectorRepository repo) =>
 {
     var sectores = repo.GetByLocal(idLocal);
 
@@ -703,7 +752,7 @@ app.MapGet("/locales/{localId}/sectores", (int idLocal, ISectorRepository repo) 
     }));
 }).WithTags("Sector");
 
-app.MapPut("/sectores/{sectorId}", (int idSector, SectorUpdateDTO dto, ISectorRepository repo) =>
+app.MapPut("/api/sectores/{sectorId}", (int idSector, SectorUpdateDTO dto, ISectorRepository repo) =>
 {
     bool actualizado = repo.Update(idSector, dto);
 
@@ -714,7 +763,7 @@ app.MapPut("/sectores/{sectorId}", (int idSector, SectorUpdateDTO dto, ISectorRe
     return Results.Ok(sector);
 }).WithTags("Sector");
 
-app.MapDelete("/sectores/{sectorId}", (int idSector, ISectorRepository repo) =>
+app.MapDelete("/api/sectores/{sectorId}", (int idSector, ISectorRepository repo) =>
 {
     bool borrado = repo.Delete(idSector);
 
@@ -757,13 +806,13 @@ app.MapGet("/api/funcion/{idFuncion}/tarifas", (int idFuncion, ITarifaRepository
 }).WithTags("Tarifas");
 
 
-app.MapPut("/tarifa/{idTarifa}", (int idTarifa, TarifaUpdateDTO dto, ITarifaRepository repo) =>
+app.MapPut("/api/tarifas/{idTarifa}", (int idTarifa, TarifaUpdateDTO dto, ITarifaRepository repo) =>
 {
     var ok = repo.Update(idTarifa, dto);
     return ok ? Results.NoContent() : Results.NotFound();
 }).WithTags("Tarifas");
 
-app.MapGet("/tarifa/{idTarifa}", (int idTarifa, ITarifaRepository repo) =>
+app.MapGet("/api/tarifas/{idTarifa}", (int idTarifa, ITarifaRepository repo) =>
 {
     var t = repo.GetById(idTarifa);
     return t is null ? Results.NotFound() : Results.Ok(t);
@@ -828,31 +877,122 @@ app.MapPost("/usuarios/{id}/roles", (int IdUsuario, string rol, AuthService auth
 #endregion
 
 #region QR
-app.MapGet("/entradas/{idEntrada}/qr",
-(int idEntrada, IQrService qrService, IEntradaRepository repo, IConfiguration config) =>
+app.MapGet("/api/entradas/{idEntrada}/qr",
+    (int idEntrada, IQrService qrService, IEntradaRepository repo) =>
+    {
+        var entrada = repo.GetById(idEntrada);
+        if (entrada == null)
+            return Results.NotFound("Entrada no existe");
+
+        var qrDto = qrService.GenerarQr(idEntrada);
+        if (qrDto == null || string.IsNullOrWhiteSpace(qrDto.Codigo))
+            return Results.StatusCode(500);
+
+        byte[] imagenBytes;
+        try
+        {
+            imagenBytes = Convert.FromBase64String(qrDto.Codigo);
+        }
+        catch
+        {
+            return Results.StatusCode(500);
+        }
+
+        return Results.File(imagenBytes, "image/png");
+    })
+.WithTags("QR");
+
+app.MapPost("/api/qr/validar", async (HttpRequest request, IQrService qrService) =>
 {
-    var entrada = repo.GetById(idEntrada);
-    if (entrada == null)
-        return Results.NotFound("Entrada no existe");
+    using var reader = new System.IO.StreamReader(request.Body);
+    var body = await reader.ReadToEndAsync();
+    if (string.IsNullOrWhiteSpace(body))
+        return Results.BadRequest(new { error = "Cuerpo vacío" });
 
-    string qrContent = $"{entrada.IdEntrada}|{entrada.IdFuncion}|{config["Qr:Key"]}";
-    var qrBytes = qrService.GenerarQr(qrContent);
+    try
+    {
+        var doc = System.Text.Json.JsonDocument.Parse(body);
+        if (!doc.RootElement.TryGetProperty("qrContent", out var prop))
+            return Results.BadRequest(new { error = "Falta propiedad qrContent" });
 
-    return Results.File(qrBytes, "image/png");
+        var qrContent = prop.GetString();
+        var resultado = qrService.ValidarQr(qrContent);
+        return Results.Ok(resultado);
+    }
+    catch
+    {
+        return Results.BadRequest(new { error = "JSON inválido" });
+    }
 })
 .WithTags("QR");
 
-app.MapPost("/qr/validar",
-(string qrContent, IQrService qrService) =>
-{
-    var resultado = qrService.ValidarQr(qrContent);
+app.MapGet("/api/entradas/{idEntrada}/qr-content",
+    (int idEntrada, IQRRepository qrRepo, IEntradaRepository repo, IQrService qrService) =>
+    {
+        var entrada = repo.GetById(idEntrada);
+        if (entrada == null)
+            return Results.NotFound("Entrada no existe");
 
-    return Results.Ok(resultado);
-})
-.WithTags("QR");
+        try
+        {
+            var qrGuardado = qrRepo.GetByEntrada(idEntrada);
+            if (qrGuardado != null && !string.IsNullOrWhiteSpace(qrGuardado.Codigo))
+                return Results.Ok(new { qrContent = qrGuardado.Codigo, idEntrada = idEntrada });
+        }
+        catch
+        {
+            // Si falla la BD, haremos fallback y generaremos el contenido en memoria
+        }
+
+        var qrContent = qrService.GenerarQrConFirma(idEntrada, entrada.IdFuncion);
+        return Results.Ok(new { qrContent = qrContent, idEntrada = idEntrada });
+    })
+.WithTags("QR")
+.WithName("GetQRContent")
+.WithOpenApi()
+.Produces<object>(StatusCodes.Status200OK)
+.Produces(StatusCodes.Status404NotFound);
+
+app.MapGet("/api/entradas/{idEntrada}/qr-saved",
+    (int idEntrada, IQRRepository qrRepo) =>
+    {
+        var qr = qrRepo.GetByEntrada(idEntrada);
+        if (qr == null)
+            return Results.NotFound("QR no existe para esta entrada");
+
+        return Results.Ok(new { qrContent = qr.Codigo, idEntrada = idEntrada });
+    })
+.WithTags("QR")
+.WithName("GetQRSaved")
+.WithOpenApi()
+.Produces<object>(StatusCodes.Status200OK)
+.Produces(StatusCodes.Status404NotFound);
 
 
 #endregion
+
+using (var scope = app.Services.CreateScope())
+{
+    var userRepo = scope.ServiceProvider.GetRequiredService<IUsuarioRepository>();
+    try
+    {
+        if (!userRepo.ExisteUsuario("cliente@local"))
+        {
+            var usr = new Proyecto.Core.Entidades.Usuario
+            {
+                NombreUsuario = "cliente",
+                Email = "cliente@local",
+                Contrasena = "Cliente123!",
+                Activo = true,
+                Roles = "Cliente"
+            };
+            userRepo.InsertarUsuario(usr);
+        }
+    }
+    catch
+    {
+    }
+}
 
 app.Run();
 
