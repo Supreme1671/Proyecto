@@ -838,13 +838,17 @@ app.MapPost("/auth/login", (UsuarioLoginDTO dto, AuthService auth, LoginAttemptS
 
     var resultado = auth.Login(dto);
 
-    if (resultado is not System.Dynamic.ExpandoObject)
+    if (resultado != null)
     {
-        var resultDict = resultado as dynamic;
-        if (resultDict?.success == true)
-            loginAttempt.LimpiarIntentos(dto.Email);
-        else
-            loginAttempt.RegistrarIntentoFallido(dto.Email);
+        var prop = resultado.GetType().GetProperty("success");
+        if (prop != null)
+        {
+            var val = prop.GetValue(resultado);
+            if (val is bool b && b)
+                loginAttempt.LimpiarIntentos(dto.Email);
+            else
+                loginAttempt.RegistrarIntentoFallido(dto.Email);
+        }
     }
 
     return Results.Ok(resultado);

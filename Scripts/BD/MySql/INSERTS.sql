@@ -70,11 +70,11 @@ INSERT INTO DetalleOrden (Cantidad, PrecioUnitario, IdOrden, IdEvento, IdTarifa)
 
 
 -- 9. INSERTAR ENTRADAS
-INSERT INTO Entrada (Precio, idTarifa, idFuncion, Estado, Usada, Anulada, Numero, idSector, IdDetalleOrden, idCliente) VALUES
-(25000, 1, 1, 'Disponible', TRUE, FALSE, '001', 1, 1, 1),
-(18000, 2, 2, 'Disponible', TRUE, FALSE, '002', 2, 2, 2),
-(50000, 3, 3, 'Disponible', TRUE, FALSE, '003', 3, 3, 3),
-(15000, 4, 5, 'Disponible', TRUE, FALSE, '004', 4, 4, 4);
+INSERT INTO Entrada (Precio, idTarifa, idFuncion, Estado, Numero, idSector, IdDetalleOrden, idCliente) VALUES
+(25000, 1, 1, 'Disponible', '001', 1, 1, 1),
+(18000, 2, 2, 'Disponible', '002', 2, 2, 2),
+(50000, 3, 3, 'Disponible', '003', 3, 3, 3),
+(15000, 4, 5, 'Disponible', '004', 4, 4, 4);
 
 -- 10. EJEMPLO DE CÓDIGO QR
 INSERT INTO QR (IdEntrada, Codigo, FechaCreacion, FechaUso) VALUES
@@ -83,6 +83,6 @@ INSERT INTO QR (IdEntrada, Codigo, FechaCreacion, FechaUso) VALUES
 
 SELECT * FROM `Cliente`
 
--- 11. CREAR USUARIO ADMIN
+-- 11. CREAR USUARIO ADMIN (con contraseña hasheada BCrypt)
 INSERT INTO Usuario (NombreUsuario, Email, Contrasena, Roles)
-VALUES ('AdminMaster', 'admin@gmail.com', '1234', 'Admin');
+VALUES ('AdminMaster', 'admin@gmail.com', '$2a$11$iXxJ/hRZOXCIyB6YZxYyIOYtt7.NC.ff6eCNSMZrIEzaPNwBhSfr.', 'Admin');

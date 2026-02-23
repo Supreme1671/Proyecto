@@ -3,7 +3,6 @@ using Proyecto.Core.Entidades;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Http;
 using Proyecto.Core.Repositorios;
-using Proyecto.Core.Servicios;
 
 namespace Proyecto.Core.Servicios;
 
@@ -31,7 +30,9 @@ public class AuthService
     // ---------------------
     public object Register(UsuarioRegisterDTO dto)
     {
-        if (string.IsNullOrWhiteSpace(dto.Email) || string.IsNullOrWhiteSpace(dto.Nombre) || string.IsNullOrWhiteSpace(dto.Contrasena))
+        if (string.IsNullOrWhiteSpace(dto.Email) ||
+            string.IsNullOrWhiteSpace(dto.Nombre) ||
+            string.IsNullOrWhiteSpace(dto.Contrasena))
             return new { success = false, message = "Email, nombre y contraseña son obligatorios" };
 
         if (dto.Contrasena.Length < 6)
@@ -54,86 +55,104 @@ public class AuthService
         return new { success = true, message = "Usuario registrado correctamente" };
     }
 
-public object Login(UsuarioLoginDTO dto)
-{
-    if (string.IsNullOrWhiteSpace(dto.Email) || string.IsNullOrWhiteSpace(dto.Contrasena))
-        return new { success = false, message = "Email y contraseña son obligatorios" };
-
-    Usuario usuario = null;
-
-    if (!string.IsNullOrEmpty(dto.Email))
-        usuario = _usuarioRepo.ObtenerUsuarioPorEmail(dto.Email);
-
-    if (usuario == null || !BCrypt.Net.BCrypt.Verify(dto.Contrasena, usuario.Contrasena))
-        return new { success = false, message = "Credenciales inválidas" };
-
-    var tokens = _tokenService.GenerarTokens(usuario);
-
-    var tokenEntity = new Token
+    // ---------------------
+    // LOGIN
+    // ---------------------
+    public object Login(UsuarioLoginDTO dto)
     {
-        IdUsuario = usuario.IdUsuario,
-        TokenRefresh = tokens.TokenRefresh,
-        TokenHash = tokens.Token,
-        Email = usuario.Email,
-        FechaExpiracion = DateTime.UtcNow.AddMinutes(30)
-    };
+        if (string.IsNullOrWhiteSpace(dto.Email) ||
+            string.IsNullOrWhiteSpace(dto.Contrasena))
+            return new { success = false, message = "Email y contraseña son obligatorios" };
 
+        var usuario = _usuarioRepo.ObtenerUsuarioPorEmail(dto.Email);
 
-    _tokenRepo.InsertarToken(tokenEntity);
+        if (usuario == null || !usuario.Activo)
+            return new { success = false, message = "Credenciales inválidas" };
 
-    return new
-    {
-        success = true,
-        usuario = new
+        bool passwordValida;
+
+        try
         {
-            usuario.IdUsuario,
-            usuario.NombreUsuario,
-            usuario.Email,
-            usuario.Roles
-        },
-        tokens.Token,
-        tokens.TokenRefresh
-    };
-}
+            passwordValida = BCrypt.Net.BCrypt.Verify(dto.Contrasena, usuario.Contrasena);
+        }
+        catch (BCrypt.Net.SaltParseException)
+        {
+            return new { success = false, message = "Credenciales inválidas" };
+        }
 
+        if (!passwordValida)
+            return new { success = false, message = "Credenciales inválidas" };
+
+        var tokens = _tokenService.GenerarTokens(usuario);
+
+        var tokenEntity = new Token
+        {
+            IdUsuario = usuario.IdUsuario,
+            Email = usuario.Email,
+            TokenHash = tokens.Token,
+            TokenRefresh = tokens.TokenRefresh,
+            FechaExpiracion = DateTime.UtcNow.AddMinutes(30)
+        };
+
+        _tokenRepo.InsertarToken(tokenEntity);
+
+        return new
+        {
+            success = true,
+            usuario = new
+            {
+                usuario.IdUsuario,
+                usuario.NombreUsuario,
+                usuario.Email,
+                usuario.Roles
+            },
+            token = tokens.Token,
+            refreshToken = tokens.TokenRefresh
+        };
+    }
 
     // ---------------------
     // REFRESH TOKEN
     // ---------------------
-   public object Refresh(RefreshDTO dto)
-{
-    var token = _tokenRepo.ObtenerToken(dto.TokenRefresh);
-
-    if (token == null || token.FechaExpiracion < DateTime.UtcNow)
-        return new { success = false, message = "Refresh token inválido o vencido" };
-
-    var usuario = _usuarioRepo.ObtenerUsuarioPorEmail(token.Email);
-
-    if (usuario == null)
-        return new { success = false, message = "Usuario no encontrado" };
-
-    var nuevosTokens = _tokenService.GenerarTokens(usuario);
-
-    _tokenRepo.ReemplazarToken(
-        usuario.IdUsuario, 
-        nuevosTokens.TokenRefresh, 
-        DateTime.UtcNow.AddMinutes(30) 
-    );
-    return new
+    public object Refresh(RefreshDTO dto)
     {
-        success = true,
-        token = nuevosTokens.Token,
-        tokenRefresh = nuevosTokens.TokenRefresh
-    };
-}
+        if (string.IsNullOrWhiteSpace(dto.TokenRefresh))
+            return new { success = false, message = "Refresh token requerido" };
 
+        var token = _tokenRepo.ObtenerToken(dto.TokenRefresh);
+
+        if (token == null || token.FechaExpiracion < DateTime.UtcNow)
+            return new { success = false, message = "Refresh token inválido o vencido" };
+
+        var usuario = _usuarioRepo.ObtenerUsuarioPorEmail(token.Email);
+
+        if (usuario == null)
+            return new { success = false, message = "Usuario no encontrado" };
+
+        var nuevosTokens = _tokenService.GenerarTokens(usuario);
+
+        _tokenRepo.ReemplazarToken(
+            usuario.IdUsuario,
+            nuevosTokens.TokenRefresh,
+            DateTime.UtcNow.AddMinutes(30)
+        );
+
+        return new
+        {
+            success = true,
+            token = nuevosTokens.Token,
+            refreshToken = nuevosTokens.TokenRefresh
+        };
+    }
 
     // ---------------------
     // LOGOUT
     // ---------------------
     public object Logout(RefreshDTO dto)
     {
-        _tokenRepo.EliminarToken(dto.TokenRefresh);
+        if (!string.IsNullOrWhiteSpace(dto.TokenRefresh))
+            _tokenRepo.EliminarToken(dto.TokenRefresh);
+
         return new { success = true, message = "Sesión cerrada" };
     }
 
@@ -141,30 +160,29 @@ public object Login(UsuarioLoginDTO dto)
     // GET /auth/me
     // ---------------------
     public object Me(ClaimsPrincipal user)
-{
-    var email = user.FindFirst(ClaimTypes.Name)?.Value;
-
-    if (email == null)
-        return new { success = false, message = "No estás autenticado" };
-
-    var usuario = _usuarioRepo.ObtenerUsuarioPorEmail(email);
-
-    if (usuario == null)
-        return new { success = false, message = "Usuario no encontrado" };
-
-    return new
     {
-        success = true,
-        usuario = new
-        {
-            usuario.IdUsuario,
-            usuario.NombreUsuario,
-            usuario.Email,
-            usuario.Roles
-        }
-    };
-}
+        var email = user.FindFirst(ClaimTypes.Name)?.Value;
 
+        if (email == null)
+            return new { success = false, message = "No estás autenticado" };
+
+        var usuario = _usuarioRepo.ObtenerUsuarioPorEmail(email);
+
+        if (usuario == null)
+            return new { success = false, message = "Usuario no encontrado" };
+
+        return new
+        {
+            success = true,
+            usuario = new
+            {
+                usuario.IdUsuario,
+                usuario.NombreUsuario,
+                usuario.Email,
+                usuario.Roles
+            }
+        };
+    }
 
     // ---------------------
     // GET /auth/roles
