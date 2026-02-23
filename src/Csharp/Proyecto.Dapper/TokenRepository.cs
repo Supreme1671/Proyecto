@@ -21,12 +21,16 @@ public class TokenRepository : ITokenRepostory
 
     string sql = @"
     INSERT INTO Token (IdUsuario, TokenRefresh, TokenHash, Email, FechaExpiracion)
-    VALUES (@IdUsuario, @TokenRefresh, @TokenHash, @Email, @FechaExpiracion);
+    VALUES (@IdUsuario, @TokenRefresh, @TokenHash, @Email, @FechaExpiracion)
+    ON DUPLICATE KEY UPDATE
+        TokenRefresh = VALUES(TokenRefresh),
+        TokenHash = VALUES(TokenHash),
+        FechaExpiracion = VALUES(FechaExpiracion);
     SELECT LAST_INSERT_ID();
 ";
 
 
-    return connection.QuerySingle<int>(sql, token);
+    return connection.QueryFirst<int>(sql, token);
 }
 
     public Token? ObtenerToken(string token)

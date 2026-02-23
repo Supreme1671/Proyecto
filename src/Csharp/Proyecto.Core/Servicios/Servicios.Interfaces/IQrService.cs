@@ -10,7 +10,7 @@ namespace Proyecto.Core.Servicios.Interfaces
         string GenerarQrConFirma(int idEntrada, int? idFuncion);
         QrDTO GenerarYGuardarQr(int idEntrada, int? idFuncion);
         QrDTO ObtenerQrPorEntrada(int idEntrada);
-        QrDTO ValidarQr(string qrContent);
+        QrValidacionDTO ValidarEntrada(int idEntrada);
         QrDTO Update(QR qr);
     }
 }

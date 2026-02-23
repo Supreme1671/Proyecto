@@ -92,13 +92,43 @@ public class OrdenRepository : IOrdenRepository
                 WHERE idOrden = @idOrden;";
         db.Execute(sql, orden);
     }
-bool IOrdenRepository.Pagar(int idOrden)
+string? IOrdenRepository.Pagar(int idOrden)
 {
     using var db = Connection;
-    string sql = "UPDATE Orden SET Estado = 'Pagada' WHERE idOrden = @idOrden;";
-
-    int filas = db.Execute(sql, new { idOrden });
-    return filas > 0;
+    
+    // Primero, verificar el estado actual
+    string sqlCheck = "SELECT Estado FROM Orden WHERE idOrden = @idOrden;";
+    string? estado = db.QueryFirstOrDefault<string>(sqlCheck, new { idOrden });
+    
+    if (estado == null)
+    {
+        // Orden no existe
+        return "La orden no existe.";
+    }
+    
+    if (estado == "Pagada")
+    {
+        // Ya pagada
+        return "La orden ya está pagada.";
+    }
+    
+    if (estado == "Cancelada")
+    {
+        // Cancelada, no se puede pagar
+        return "La orden está cancelada y no se puede pagar.";
+    }
+    
+    // Pagar
+    string sqlUpdate = "UPDATE Orden SET Estado = 'Pagada' WHERE idOrden = @idOrden;";
+    int filas = db.Execute(sqlUpdate, new { idOrden });
+    if (filas > 0)
+    {
+        return null; // Éxito
+    }
+    else
+    {
+        return "Error al pagar la orden.";
+    }
 }
 
 
@@ -109,7 +139,7 @@ public bool Cancelar(int idOrden)
     string sql = @"
         UPDATE Orden 
         SET Estado = 'Cancelada' 
-        WHERE idOrden = @idOrden AND Estado = 'Creada';
+        WHERE idOrden = @idOrden AND Estado = 'Pendiente';
     ";
 
     int filas = db.Execute(sql, new { idOrden });

@@ -7,7 +7,7 @@ public interface IOrdenRepository
     Orden? GetById(int idOrden);
     void Add(Orden orden);
     void Update(Orden orden);
-    bool Pagar(int idOrden);
+    string? Pagar(int idOrden);
 
     bool Cancelar(int idOrden);
 }

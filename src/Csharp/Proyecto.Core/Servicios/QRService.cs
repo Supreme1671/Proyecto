@@ -169,163 +169,58 @@ namespace Proyecto.Core.Servicios
             throw new NotImplementedException();
         }
 
-        QrDTO IQrService.ValidarQr(string qrContent)
+        QrValidacionDTO IQrService.ValidarEntrada(int idEntrada)
         {
-            var resultado = new QrDTO();
+            var resultado = new QrValidacionDTO();
 
-            if (string.IsNullOrWhiteSpace(qrContent))
+            var entrada = _entradaRepo.GetById(idEntrada);
+            if (entrada == null)
             {
-                resultado.Estado = "FirmaInvalida";
+                resultado.EsValido = false;
+                resultado.Mensaje = "Entrada no existe";
+                resultado.Estado = "NoExiste";
                 return resultado;
             }
 
-            try
+            if (entrada.Estado == "Anulada")
             {
-                var partes = qrContent.Split('|');
-                if (partes.Length != 4)
-                {
-                    resultado.Estado = "FirmaInvalida";
-                    return resultado;
-                }
-
-                if (!int.TryParse(partes[0], out int idEntrada))
-                {
-                    resultado.Estado = "FirmaInvalida";
-                    return resultado;
-                }
-
-                if (!int.TryParse(partes[1], out int idFuncion))
-                {
-                    resultado.Estado = "FirmaInvalida";
-                    return resultado;
-                }
-
-                if (!long.TryParse(partes[2], out long timestamp))
-                {
-                    resultado.Estado = "FirmaInvalida";
-                    return resultado;
-                }
-
-                string recibidaSignature = partes[3];
-                string key = _config["Qr:Key"] ?? "Trigge3rs!";
-
-                string baseContent = $"{idEntrada}|{idFuncion}|{timestamp}";
-                using (var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(key)))
-                {
-                    byte[] hash = hmac.ComputeHash(Encoding.UTF8.GetBytes(baseContent));
-                    string expectedSignature = Convert.ToBase64String(hash).Replace("=", "").Replace("+", "-").Replace("/", "_").Substring(0, 12);
-                    
-                    if (recibidaSignature != expectedSignature)
-                    {
-                        resultado.Estado = "FirmaInvalida";
-                        return resultado;
-                    }
-                }
-
-                var fechaQr = DateTimeOffset.FromUnixTimeSeconds(timestamp).UtcDateTime;
-                if ((DateTime.UtcNow - fechaQr).TotalHours > 24)
-                {
-                    resultado.Estado = "Expirada";
-                    return resultado;
-                }
-
-                var entrada = _entradaRepo.GetById(idEntrada);
-                if (entrada == null)
-                {
-                    resultado.Estado = "NoExiste";
-                    return resultado;
-                }
-
-                if (entrada.Usada)
-                {
-                    resultado.Estado = "YaUsada";
-                    resultado.IdEntrada = idEntrada;
-                    resultado.FechaCreacion = DateTime.Now;
-                    return resultado;
-                }
-                 
-                if (entrada.IdDetalleOrden.HasValue && entrada.IdDetalleOrden.Value > 0)
-                {
-                    try
-                    {
-                        var orden = _ordenRepo.GetById(entrada.IdDetalleOrden.Value);
-                        if (orden == null || !string.Equals(orden.Estado, "Pagada", StringComparison.OrdinalIgnoreCase))
-                        {
-                            resultado.Estado = "OrdenNoPagada";
-                            return resultado;
-                        }
-                    }
-                    catch
-                    {
-                        resultado.Estado = "OrdenNoPagada";
-                        return resultado;
-                    }
-                }
-
-                if (entrada.IdFuncion.HasValue && entrada.IdFuncion.Value != idFuncion)
-                {
-                    resultado.Estado = "FirmaInvalida";
-                    return resultado;
-                }
-
-                QR qrRecord = null;
-                try
-                {
-                    qrRecord = _qrRepo.GetByEntrada(idEntrada);
-                }
-                catch
-                {
-                    qrRecord = null;
-                }
-
-                if (qrRecord != null)
-                {
-                    if (qrRecord.Codigo != qrContent)
-                    {
-                        resultado.Estado = "FirmaInvalida";
-                        return resultado;
-                    }
-                }
-
-                entrada.Usada = true;
-                entrada.Estado = "Usada";
-                _entradaRepo.Update(entrada);
-
-                try
-                {
-                    if (qrRecord == null)
-                    {
-                        qrRecord = new QR
-                        {
-                            IdEntrada = idEntrada,
-                            Codigo = qrContent,
-                            FechaCreacion = DateTime.Now,
-                            FechaUso = DateTime.Now
-                        };
-                        _qrRepo.Add(qrRecord);
-                    }
-                    else
-                    {
-                        qrRecord.FechaUso = DateTime.Now;
-                        _qrRepo.Update(qrRecord);
-                    }
-                }
-                catch
-                {
-                }
-
-                resultado.Estado = "Ok";
-                resultado.idQR = qrRecord?.idQR ?? 0;
-                resultado.IdEntrada = idEntrada;
-                resultado.FechaCreacion = DateTime.Now;
-
+                resultado.EsValido = false;
+                resultado.Mensaje = "Entrada anulada";
+                resultado.Estado = "Anulada";
                 return resultado;
             }
-            catch (Exception ex)
+
+            if (entrada.Estado == "Usada")
             {
-                resultado.Estado = "FirmaInvalida";
+                resultado.EsValido = false;
+                resultado.Mensaje = "Entrada ya usada";
+                resultado.Estado = "YaUsada";
                 return resultado;
             }
+
+            if (entrada.Estado == "Pendiente")
+            {
+                resultado.EsValido = false;
+                resultado.Mensaje = "La orden no está pagada aún";
+                resultado.Estado = "OrdenNoPagada";
+                return resultado;
+            }
+
+            entrada.Estado = "Usada";
+            _entradaRepo.Update(entrada);
+
+            resultado.EsValido = true;
+            resultado.Mensaje = "Entrada válida y marcada como usada";
+            resultado.Estado = "Ok";
+            resultado.Entrada = new EntradaDTO
+            {
+                idEntrada = entrada.IdEntrada,
+                Precio = entrada.Precio,
+                Numero = entrada.Numero,
+                Estado = "Usada"
+            };
+
+            return resultado;
         }
     }
 }

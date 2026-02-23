@@ -31,6 +31,12 @@ public class AuthService
     // ---------------------
     public object Register(UsuarioRegisterDTO dto)
     {
+        if (string.IsNullOrWhiteSpace(dto.Email) || string.IsNullOrWhiteSpace(dto.Nombre) || string.IsNullOrWhiteSpace(dto.Contrasena))
+            return new { success = false, message = "Email, nombre y contraseña son obligatorios" };
+
+        if (dto.Contrasena.Length < 6)
+            return new { success = false, message = "La contraseña debe tener al menos 6 caracteres" };
+
         if (_usuarioRepo.ExisteUsuario(dto.Email))
             return new { success = false, message = "El email ya está en uso" };
 
@@ -38,10 +44,9 @@ public class AuthService
         {
             NombreUsuario = dto.Nombre,
             Email = dto.Email,
-            Contrasena = dto.Contrasena,
+            Contrasena = BCrypt.Net.BCrypt.HashPassword(dto.Contrasena),
             Activo = true,
             Roles = "Cliente"
-
         };
 
         _usuarioRepo.InsertarUsuario(usuario);
@@ -51,12 +56,15 @@ public class AuthService
 
 public object Login(UsuarioLoginDTO dto)
 {
+    if (string.IsNullOrWhiteSpace(dto.Email) || string.IsNullOrWhiteSpace(dto.Contrasena))
+        return new { success = false, message = "Email y contraseña son obligatorios" };
+
     Usuario usuario = null;
 
     if (!string.IsNullOrEmpty(dto.Email))
         usuario = _usuarioRepo.ObtenerUsuarioPorEmail(dto.Email);
 
-    if (usuario == null || usuario.Contrasena != dto.Contrasena)
+    if (usuario == null || !BCrypt.Net.BCrypt.Verify(dto.Contrasena, usuario.Contrasena))
         return new { success = false, message = "Credenciales inválidas" };
 
     var tokens = _tokenService.GenerarTokens(usuario);

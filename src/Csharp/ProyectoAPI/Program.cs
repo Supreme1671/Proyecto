@@ -80,14 +80,13 @@ builder.Services.AddScoped<IDbConnection>(sp =>
     var config = sp.GetRequiredService<IConfiguration>();
     return new MySqlConnection(config.GetConnectionString("MySqlConnection"));
 });
-builder.Services.AddScoped<IQRRepository, QRRepository>();
 
 
 builder.Services.AddScoped<AuthService>();
 builder.Services.AddScoped<QrService>();
 builder.Services.AddScoped<IQrService, QrService>();
-builder.Services.AddScoped<AuthService>();
 builder.Services.AddScoped<TokenService>();
+builder.Services.AddSingleton<LoginAttemptService>();
 
 builder.Services.AddHttpContextAccessor();
 
@@ -107,11 +106,18 @@ builder.Services.AddAuthentication(options =>
 
         ValidateIssuerSigningKey = true,
         IssuerSigningKey = new SymmetricSecurityKey(
-            Encoding.UTF8.GetBytes(builder.Configuration["Jwt:Key"])
+            Encoding.UTF8.GetBytes(builder.Configuration["Jwt:Key"] ?? throw new InvalidOperationException("Jwt:Key not configured"))
         ),
 
         ValidateLifetime = true
     };
+});
+
+builder.Services.AddAuthorization(options =>
+{
+    options.FallbackPolicy = new AuthorizationPolicyBuilder()
+        .RequireAuthenticatedUser()
+        .Build();
 });
 
 builder.Services.AddControllers();
@@ -131,7 +137,8 @@ app.UseHttpsRedirection();
 app.UseAuthentication();
 app.UseAuthorization();
 
-app.MapGet("/", () => Results.Redirect("/swagger"));
+app.MapGet("/", () => Results.Redirect("/swagger"))
+.AllowAnonymous();
 
 #region CLIENTES
 app.MapPost("/api/clientes", (ClienteCreateDTO dto, IClienteRepository repo) =>
@@ -333,14 +340,14 @@ app.MapGet("/api/ordenes", (IOrdenRepository repo) =>
     Total = o.Total,
     Estado = o.Estado, 
 
-    Detalles = o.Detalles.Select(d => new DetalleOrdenDTO
+    Detalles = o.Detalles?.Select(d => new DetalleOrdenDTO
     {
         IdDetalleOrden = d.IdDetalleOrden,
         idEvento = d.IdEvento,
         idTarifa = d.IdTarifa,
         Cantidad = d.Cantidad,
         PrecioUnitario = d.PrecioUnitario
-    }).ToList()
+    }).ToList() ?? new List<DetalleOrdenDTO>()
     });
 
     return Results.Ok(salida);
@@ -362,14 +369,14 @@ app.MapGet("/api/ordenes/{idOrden}", (int idOrden, IOrdenRepository repo) =>
     Total = o.Total,
     Estado = o.Estado,  
 
-    Detalles = o.Detalles.Select(d => new DetalleOrdenDTO
+    Detalles = o.Detalles?.Select(d => new DetalleOrdenDTO
     {
         IdDetalleOrden = d.IdDetalleOrden,
         idEvento = d.IdEvento,
         idTarifa = d.IdTarifa,
         Cantidad = d.Cantidad,
         PrecioUnitario = d.PrecioUnitario
-    }).ToList()
+    }).ToList() ?? new List<DetalleOrdenDTO>()
     };
 
     return Results.Ok(dto);
@@ -377,10 +384,33 @@ app.MapGet("/api/ordenes/{idOrden}", (int idOrden, IOrdenRepository repo) =>
 .WithTags("Orden");
 
 
-app.MapPost("/api/ordenes/{idOrden}/pagar", (int idOrden, IOrdenRepository repo) =>
+app.MapPost("/api/ordenes/{idOrden}/pagar", (int idOrden, IOrdenRepository repo, IEntradaRepository entradaRepo, IQrService qrService) =>
 {
-    var ok = repo.Pagar(idOrden);
-    return ok ? Results.Ok("Orden pagada.") : Results.BadRequest("No se pudo pagar la orden.");
+    var error = repo.Pagar(idOrden);
+    if (error != null)
+        return Results.BadRequest(error);
+    try
+    {
+        var entradas = entradaRepo.GetAll();
+        var entradasOrden = entradas.Where(e => e.IdDetalleOrden == idOrden).ToList();
+        
+        foreach (var entrada in entradasOrden)
+        {
+            if (entrada.Estado == "Pendiente")
+            {
+                entrada.Estado = "Disponible";
+                entradaRepo.Update(entrada);
+            }
+            
+            var qrResult = qrService.GenerarYGuardarQr(entrada.IdEntrada, entrada.IdFuncion);
+        }
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"Error procesando entradas: {ex.Message}");
+    }
+    
+    return Results.Ok("Orden pagada, entradas disponibles y QRs generados.");
 })
 .WithTags("Orden");
 
@@ -406,9 +436,7 @@ app.MapGet("/api/entradas", (IEntradaRepository repo) =>
         idEntrada = e.IdEntrada,
         Precio = (int)e.Precio,
         Numero = e.Numero,
-        Usada = e.Usada,
-        Anulada = e.Anulada,
-        QR = e.QR
+        Estado = e.Estado
     });
 
     return Results.Ok(entradasDTO);
@@ -426,72 +454,47 @@ app.MapGet("/api/entradas/{idEntrada}", (int idEntrada, IEntradaRepository repo)
         idEntrada = e.IdEntrada,
         Precio = (int)e.Precio,
         Numero = e.Numero,
-        Usada = e.Usada,
-        Anulada = e.Anulada,
-        QR = e.QR
+        Estado = e.Estado
     };
 
     return Results.Ok(dto);
 })
 .WithTags("Entradas");
-app.MapPost("/api/entradas", (EntradaCreateDTO dto, IEntradaRepository repo, IOrdenRepository ordenRepo, IQrService qrService) =>
+app.MapPost("/api/entradas", (EntradaCreateDTO dto, IEntradaRepository repo, IOrdenRepository ordenRepo) =>
 {
+    string estado = "Disponible";
+    
     if (dto.IdDetalleOrden.HasValue && dto.IdDetalleOrden.Value > 0)
     {
         var orden = ordenRepo.GetById(dto.IdDetalleOrden.Value);
         if (orden == null)
             return Results.BadRequest(new { error = $"No existe una Orden con ID {dto.IdDetalleOrden}." });
+        
         if (!string.Equals(orden.Estado, "Pagada", StringComparison.OrdinalIgnoreCase))
-            return Results.BadRequest(new { error = "La orden asociada no está pagada. No se puede crear la entrada." });
+        {
+            estado = "Pendiente";
+        }
     }
-
-    Console.WriteLine("========== DEBUG EN /api/entradas ==========");
-    Console.WriteLine("DTO PRECIO: " + dto.Precio);
-    Console.WriteLine("DTO NUMERO: " + dto.Numero);
-    Console.WriteLine("DTO TARIFA: " + dto.IdTarifa);
-    Console.WriteLine("DTO FUNCION: " + dto.IdFuncion);
-    Console.WriteLine("=============================================");
 
     var entrada = new Entrada
     {
         Precio = dto.Precio,
         Numero = dto.Numero,
-        Usada = dto.Usada,
-        Anulada = dto.Anulada,
-        QR = dto.QR,
         IdDetalleOrden = dto.IdDetalleOrden,
         IdSector = dto.IdSector,
         IdFuncion = dto.IdFuncion,
         IdTarifa = dto.IdTarifa,
         IdCliente = dto.IdCliente,
-        Estado = dto.Estado
+        Estado = estado
     };
 
-    Console.WriteLine("DEBUG — ENTRADA.PRECIO ANTES DEL INSERT: " + entrada.Precio);
-
     repo.Add(entrada);
-
-    var qrResult = qrService.GenerarYGuardarQr(entrada.IdEntrada, entrada.IdFuncion);
-    try
-    {
-        if (!string.IsNullOrWhiteSpace(qrResult?.Codigo))
-        {
-            entrada.QR = qrResult.Codigo;
-            repo.Update(entrada);
-        }
-    }
-    catch
-    {
-    }
 
     var salida = new EntradaDTO
     {
         idEntrada = entrada.IdEntrada,
         Precio = entrada.Precio,
         Numero = entrada.Numero,
-        Usada = entrada.Usada,
-        Anulada = entrada.Anulada,
-        QR = entrada.QR,
         Estado = entrada.Estado
     };
 
@@ -669,7 +672,7 @@ app.MapPost("/api/locales", (LocalCreateDTO dto, ILocalRepository repo) =>
     };
 
     var id = repo.Add(local);
-    local.idLocal = id; // <-- IMPORTANTE
+    local.idLocal = id;
 
     return Results.Created($"/api/locales/{id}", local);
 })
@@ -824,20 +827,38 @@ app.MapPost("/auth/register", (UsuarioRegisterDTO dto, AuthService auth) =>
 {
     var resultado = auth.Register(dto);
     return Results.Ok(resultado);
-}).WithTags("Usuario");
+})
+.AllowAnonymous()
+.WithTags("Usuario");
 
-app.MapPost("/auth/login", (UsuarioLoginDTO dto, AuthService auth) =>
+app.MapPost("/auth/login", (UsuarioLoginDTO dto, AuthService auth, LoginAttemptService loginAttempt) =>
 {
+    if (!loginAttempt.PuedeLentar(dto.Email))
+        return Results.Json(new { success = false, message = "Demasiados intentos fallidos. Intenta más tarde" }, statusCode: 429);
+
     var resultado = auth.Login(dto);
+
+    if (resultado is not System.Dynamic.ExpandoObject)
+    {
+        var resultDict = resultado as dynamic;
+        if (resultDict?.success == true)
+            loginAttempt.LimpiarIntentos(dto.Email);
+        else
+            loginAttempt.RegistrarIntentoFallido(dto.Email);
+    }
+
     return Results.Ok(resultado);
 })
+.AllowAnonymous()
 .WithTags("Usuario");
 
 app.MapPost("/auth/refresh", (RefreshDTO dto, AuthService auth) =>
 {
     var resultado = auth.Refresh(dto);
     return Results.Ok(resultado);
-}).WithTags("Usuario");
+})
+.AllowAnonymous()
+.WithTags("Usuario");
 
 app.MapPost("/auth/logout", (RefreshDTO dto, AuthService auth) =>
 {
@@ -902,27 +923,13 @@ app.MapGet("/api/entradas/{idEntrada}/qr",
     })
 .WithTags("QR");
 
-app.MapPost("/api/qr/validar", async (HttpRequest request, IQrService qrService) =>
+app.MapPost("/api/qr/validar", (int idEntrada, IQrService qrService) =>
 {
-    using var reader = new System.IO.StreamReader(request.Body);
-    var body = await reader.ReadToEndAsync();
-    if (string.IsNullOrWhiteSpace(body))
-        return Results.BadRequest(new { error = "Cuerpo vacío" });
+    if (idEntrada <= 0)
+        return Results.BadRequest(new { error = "ID de entrada inválido" });
 
-    try
-    {
-        var doc = System.Text.Json.JsonDocument.Parse(body);
-        if (!doc.RootElement.TryGetProperty("qrContent", out var prop))
-            return Results.BadRequest(new { error = "Falta propiedad qrContent" });
-
-        var qrContent = prop.GetString();
-        var resultado = qrService.ValidarQr(qrContent);
-        return Results.Ok(resultado);
-    }
-    catch
-    {
-        return Results.BadRequest(new { error = "JSON inválido" });
-    }
+    var resultado = qrService.ValidarEntrada(idEntrada);
+    return Results.Ok(resultado);
 })
 .WithTags("QR");
 
@@ -941,7 +948,6 @@ app.MapGet("/api/entradas/{idEntrada}/qr-content",
         }
         catch
         {
-            // Si falla la BD, haremos fallback y generaremos el contenido en memoria
         }
 
         var qrContent = qrService.GenerarQrConFirma(idEntrada, entrada.IdFuncion);
@@ -993,6 +999,4 @@ using (var scope = app.Services.CreateScope())
     {
     }
 }
-
 app.Run();
-

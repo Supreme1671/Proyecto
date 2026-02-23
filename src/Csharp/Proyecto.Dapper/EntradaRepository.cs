@@ -37,12 +37,13 @@ namespace Proyecto.Core.Repositorios.ReposDapper
             string sql = @"
             UPDATE Entrada SET
                 Precio = @Precio,
+                Numero = @Numero,
+                Estado = @Estado,
                 idFuncion = @idFuncion,
                 idCliente = @idCliente,
-                Usada = @Usada,
-                Anulada = @Anulada,
-                Numero = @Numero,
-                QR = @QR
+                IdDetalleOrden = @IdDetalleOrden,
+                idSector = @idSector,
+                idTarifa = @idTarifa
             WHERE IdEntrada = @IdEntrada;";
             db.Execute(sql, entrada);
         }
@@ -66,18 +67,15 @@ namespace Proyecto.Core.Repositorios.ReposDapper
 
     var sql = @"
         INSERT INTO Entrada
-            (Precio, QR, Anulada, Usada, Numero, IdDetalleOrden, idSector, idFuncion, idTarifa, idCliente, Estado)
+            (Precio, Numero, IdDetalleOrden, idSector, idFuncion, idTarifa, idCliente, Estado)
         VALUES
-            (@Precio, @QR, @Anulada, @Usada, @Numero, @IdDetalleOrden, @IdSector, @IdFuncion, @IdTarifa, @IdCliente, @Estado);
+            (@Precio, @Numero, @IdDetalleOrden, @IdSector, @IdFuncion, @IdTarifa, @IdCliente, @Estado);
         SELECT LAST_INSERT_ID();
     ";
 
     var id = connection.ExecuteScalar<int>(sql, new
     {
         Precio = entrada.Precio,
-        QR = entrada.QR,
-        Anulada = entrada.Anulada,
-        Usada = entrada.Usada,
         Numero = entrada.Numero,
         IdDetalleOrden = entrada.IdDetalleOrden,
         IdSector = entrada.IdSector,
