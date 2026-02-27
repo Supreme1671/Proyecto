@@ -17,4 +17,10 @@
     <ProjectReference Include="..\Proyecto.Dapper\Proyecto.Dapper.csproj" />
   </ItemGroup>
 
+  <!-- ensure no running API blocks the build -->
+  <Target Name="KillApi" BeforeTargets="BeforeBuild">
+    <Message Text="[KillApi] executing pre-build cleanup" Importance="High" />
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\..\..\..\Scripts\kill-api.ps1&quot;" ContinueOnError="true" />
+  </Target>
+
 </Project>

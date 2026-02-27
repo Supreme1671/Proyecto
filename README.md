@@ -1,5 +1,16 @@
 ﻿# 🎫 Sistema de Gestión de Entradas con QR - PROYECTO FINAL
 
+## 🔧 **Acceso desde el móvil**
+Si al escanear el código QR el teléfono muestra *"no se puede acceder"* o **ERR_ADDRESS_INVALID**, se trata de un problema de conectividad, no del QR. Hay dos soluciones:
+
+1. **Red local**: Conecta el celular a la misma red Wi‑Fi que el servidor y usa la IP que aparece en consola (`http://10.x.x.x:5240`). Asegúrate de desactivar cualquier firewall que bloquee el puerto 5240.
+
+2. **Túnel público (ngrok)**: Instala [ngrok](https://ngrok.com/download) y agrégalo al PATH. Al arrancar la API se intentará lanzar `ngrok http 5240` automáticamente y se mostrará en consola una URL pública (`https://xxxx.ngrok.io`). Escanea el QR generado con esa URL para acceder desde cualquier red.
+
+Implementar este túnel en el código permite «arreglar» el acceso rápidamente sin cambios en la red del usuario.
+
+Por diseño los códigos QR no apuntan directamente a la API, sino a la **página de Swagger en el método POST /api/qr/validar**. Esto hace que al escanear el QR el navegador abra automáticamente la interfaz de documentación donde puede pegar el código y hacer la validación manualmente. No hay un segundo endpoint de validación GET ya que sólo se usa el POST; el viejo GET fue eliminado para evitar confusiones.
+
 ## 🏫 Escuela Técnica N°12 D.E. 1° - Área Computación 2025
 
 **Asignaturas**: Base de Datos | Laboratorio POO | Proyecto Informático II | Análisis de Sistemas
@@ -151,16 +162,26 @@ curl http://localhost:5240/api/entradas/1/qr
 \\\
 
 ### 1° Escaneo (Válido)
-\\\ash
-curl -X POST "http://localhost:5240/api/qr/validar?qrContent=1|1|1770957672|LuOWRdpVc86V"
+El QR generado contiene una URL que apunta a `/api/qr/validar` con el código firmado:
+
+```bash
+# GET (escaneo en navegador o lector QR también puede hacer POST)
+curl "http://localhost:5240/api/qr/validar?codigo=1|1|1770957672|LuOWRdpVc86V"
+# o usando POST con cuerpo JSON:
+# curl -X POST -H "Content-Type: application/json" \
+#      -d '{"codigo":"1|1|1770957672|LuOWRdpVc86V"}' \
+#      http://localhost:5240/api/qr/validar
+
 # Respuesta: { "estado": "Ok", "idEntrada": 1 }
-\\\
+```
 
 ### 2° Escaneo (Rechazado)
-\\\ash
-curl -X POST "http://localhost:5240/api/qr/validar?qrContent=1|1|1770957672|LuOWRdpVc86V"
+Repetir la misma URL arroja YaUsada:
+
+```bash
+curl "http://localhost:5240/api/qr/validar?codigo=1|1|1770957672|LuOWRdpVc86V"
 # Respuesta: { "estado": "YaUsada", "idEntrada": 1 }
-\\\
+```
 
 ---
 

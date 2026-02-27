@@ -15,6 +15,7 @@ namespace Proyecto.Core.Servicios
         private readonly IQRRepository _qrRepo;
         private readonly IOrdenRepository _ordenRepo;
         private readonly Microsoft.Extensions.Configuration.IConfiguration _config;
+        private const int PixelsPerModule = 4;
 
         public QrService(IEntradaRepository entradaRepo, IQRRepository qrRepo, IOrdenRepository ordenRepo, Microsoft.Extensions.Configuration.IConfiguration config)
         {
@@ -22,6 +23,7 @@ namespace Proyecto.Core.Servicios
             _qrRepo = qrRepo;
             _ordenRepo = ordenRepo;
             _config = config;
+            _ = _config;
         }
 
         public string GenerarQrConFirma(int idEntrada, int? idFuncion)
@@ -38,6 +40,12 @@ namespace Proyecto.Core.Servicios
                 
                 return $"{baseContent}|{signature}";
             }
+        }
+
+        public string GenerarUrlQr(int idEntrada, string? validationBaseUrl = null)
+        {
+            string contenido = GenerarQrConFirma(idEntrada, null);
+            return GenerarUrlDesdeContenido(contenido, validationBaseUrl);
         }
 
         public QrDTO GenerarYGuardarQr(int idEntrada, int? idFuncion)
@@ -110,11 +118,12 @@ namespace Proyecto.Core.Servicios
                 throw new Exception("La entrada no existe");
 
             string contenido = GenerarQrConFirma(idEntrada, entrada.IdFuncion);
+            string enlace = GenerarUrlDesdeContenido(contenido);
 
             QRCodeGenerator qrGenerator = new QRCodeGenerator();
-            QRCodeData qrData = qrGenerator.CreateQrCode(contenido, QRCodeGenerator.ECCLevel.Q);
+            QRCodeData qrData = qrGenerator.CreateQrCode(enlace, QRCodeGenerator.ECCLevel.Q);
             PngByteQRCode qrCode = new PngByteQRCode(qrData);
-            byte[] imagenBytes = qrCode.GetGraphic(10);
+            byte[] imagenBytes = qrCode.GetGraphic(PixelsPerModule);
             string imagenBase64 = Convert.ToBase64String(imagenBytes);
 
             var qr = new QR
@@ -147,7 +156,7 @@ namespace Proyecto.Core.Servicios
             QRCodeGenerator qrGenerator = new QRCodeGenerator();
             QRCodeData qrData = qrGenerator.CreateQrCode(qrContent, QRCodeGenerator.ECCLevel.Q);
             PngByteQRCode qrCode = new PngByteQRCode(qrData);
-            return qrCode.GetGraphic(10);
+            return qrCode.GetGraphic(PixelsPerModule);
         }
 
         public QrDTO ObtenerQrPorEntrada(int idEntrada)
@@ -179,6 +188,7 @@ namespace Proyecto.Core.Servicios
                 resultado.EsValido = false;
                 resultado.Mensaje = "Entrada no existe";
                 resultado.Estado = "NoExiste";
+                resultado.IdEntrada = idEntrada;
                 return resultado;
             }
 
@@ -187,6 +197,7 @@ namespace Proyecto.Core.Servicios
                 resultado.EsValido = false;
                 resultado.Mensaje = "Entrada anulada";
                 resultado.Estado = "Anulada";
+                resultado.IdEntrada = idEntrada;
                 return resultado;
             }
 
@@ -195,6 +206,7 @@ namespace Proyecto.Core.Servicios
                 resultado.EsValido = false;
                 resultado.Mensaje = "Entrada ya usada";
                 resultado.Estado = "YaUsada";
+                resultado.IdEntrada = idEntrada;
                 return resultado;
             }
 
@@ -203,6 +215,7 @@ namespace Proyecto.Core.Servicios
                 resultado.EsValido = false;
                 resultado.Mensaje = "La orden no está pagada aún";
                 resultado.Estado = "OrdenNoPagada";
+                resultado.IdEntrada = idEntrada;
                 return resultado;
             }
 
@@ -219,6 +232,102 @@ namespace Proyecto.Core.Servicios
                 Numero = entrada.Numero,
                 Estado = "Usada"
             };
+            resultado.IdEntrada = entrada.IdEntrada;
+
+            return resultado;
+        }
+
+        private string GenerarUrlDesdeContenido(string contenido, string? overrideBaseUrl = null)
+        {
+            string baseUrl = overrideBaseUrl ?? _config["Qr:ValidationUrl"];
+            if (string.IsNullOrWhiteSpace(baseUrl))
+            {
+                baseUrl = "http://localhost:5240/swagger/#/QR/POST_api_qr_validar";
+            }
+
+            var separator = baseUrl.Contains('?') ? '&' : '?';
+            return $"{baseUrl}{separator}codigo={Uri.EscapeDataString(contenido)}";
+        }
+
+        public QrValidacionDTO ValidarQr(string qrContent)
+        {
+            var resultado = new QrValidacionDTO();
+            resultado.IdEntrada = 0;
+
+            try
+            {
+                qrContent = Uri.UnescapeDataString(qrContent);
+            }
+            catch
+            {
+            }
+
+            if (string.IsNullOrWhiteSpace(qrContent))
+            {
+                resultado.EsValido = false;
+                resultado.Mensaje = "Contenido vacío";
+                resultado.Estado = "QRInvalido";
+                return resultado;
+            }
+
+            var parts = qrContent.Split('|');
+            if (parts.Length != 4)
+            {
+                resultado.EsValido = false;
+                resultado.Mensaje = "Formato incorrecto";
+                resultado.Estado = "QRInvalido";
+                return resultado;
+            }
+
+            if (!int.TryParse(parts[0], out int idEntrada))
+            {
+                resultado.EsValido = false;
+                resultado.Mensaje = "ID de entrada inválido";
+                resultado.Estado = "QRInvalido";
+                return resultado;
+            }
+            resultado.IdEntrada = idEntrada;
+
+            if (!long.TryParse(parts[2], out long timestamp))
+            {
+                resultado.EsValido = false;
+                resultado.Mensaje = "Timestamp inválido";
+                resultado.Estado = "QRInvalido";
+                return resultado;
+            }
+
+            string key = _config["Qr:Key"] ?? "Trigge3rs!";
+            string baseContent = $"{parts[0]}|{parts[1]}|{parts[2]}";
+            string expected;
+            using (var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(key)))
+            {
+                byte[] hash = hmac.ComputeHash(Encoding.UTF8.GetBytes(baseContent));
+                expected = Convert.ToBase64String(hash).Replace("=", "").Replace("+", "-").Replace("/", "_").Substring(0, 12);
+            }
+
+            if (parts[3] != expected)
+            {
+                resultado.EsValido = false;
+                resultado.Mensaje = "Firma inválida";
+                resultado.Estado = "FirmaInvalida";
+                return resultado;
+            }
+
+            long ahora = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            if (ahora - timestamp > 24 * 60 * 60)
+            {
+                resultado.EsValido = false;
+                resultado.Mensaje = "QR expirado";
+                resultado.Estado = "Expirada";
+                return resultado;
+            }
+
+            var baseResult = ((IQrService)this).ValidarEntrada(idEntrada);
+            resultado.EsValido = baseResult.EsValido;
+            resultado.Mensaje = baseResult.Mensaje;
+            resultado.Estado = baseResult.Estado;
+            resultado.Entrada = baseResult.Entrada;
+            resultado.IdEntrada = baseResult.Entrada?.idEntrada ?? idEntrada;
 
             return resultado;
         }

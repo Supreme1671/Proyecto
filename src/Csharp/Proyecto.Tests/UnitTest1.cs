@@ -24,18 +24,16 @@ public class QRServiceTests
         _mockConfig = new Mock<IConfiguration>();
 
         _mockConfig.Setup(c => c["Qr:Key"]).Returns("Trigge3rs!");
+    
+        _qrService = new QrService(
+            _mockEntradaRepo.Object,
+            _mockQrRepo.Object,
+            _mockOrdenRepo.Object,
+            _mockConfig.Object);
 
-        _qrService = new QrService(_mockEntradaRepo.Object, _mockQrRepo.Object, _mockOrdenRepo.Object, _mockConfig.Object);
-    }
-
-    [Fact]
-    public void GenerarQrConFirma_DebeGenerarStringConFormatoCorrecto()
-    {
-        int idEntrada = 1;
+        int idEntrada = 42;
         int? idFuncion = 2;
-
         string qr = _qrService.GenerarQrConFirma(idEntrada, idFuncion);
-
         Assert.NotNull(qr);
         var parts = qr.Split('|');
         Assert.Equal(4, parts.Length);
@@ -57,6 +55,21 @@ public class QRServiceTests
 
         Assert.Equal("Ok", result.Estado);
         Assert.Equal(1, result.IdEntrada);
+    }
+
+    [Fact]
+    public void ValidarQr_CodigoUrlEncode_DebeSerDecodificado()
+    {
+        string original = _qrService.GenerarQrConFirma(3, 4);
+        string encoded = Uri.EscapeDataString(original);
+
+        var entrada = new Entrada { IdEntrada = 3, Numero = "ENT003", Estado = "Disponible", IdFuncion = 4 };
+        _mockEntradaRepo.Setup(r => r.GetById(3)).Returns(entrada);
+        _mockQrRepo.Setup(r => r.GetByEntrada(3)).Returns((QR)null);
+
+        var result = _qrService.ValidarQr(encoded);
+        Assert.Equal("Ok", result.Estado);
+        Assert.Equal(3, result.IdEntrada);
     }
 
     [Fact]
@@ -114,5 +127,32 @@ public class QRServiceTests
         var result = _qrService.ValidarQr(qrContent);
 
         Assert.Equal("NoExiste", result.Estado);
+    }
+
+    [Fact]
+    public void GenerarUrlQr_IncluyeEndpointYContenido()
+    {
+        var existing = new Entrada { IdEntrada = 42, Numero = "ENT042", Estado = "Disponible", IdFuncion = 0 };
+        _mockEntradaRepo.Setup(r => r.GetById(42)).Returns(existing);
+
+        try
+        {
+            var direct = _mockEntradaRepo.Object.GetById(42);
+            Assert.NotNull(direct);
+        }
+        catch (Exception ex)
+        {
+            Assert.False(true, "Mock threw when queried directly: " + ex.Message);
+        }
+
+        string url = _qrService.GenerarUrlQr(42);
+        Assert.Contains("/swagger/#/QR/POST_api_qr_validar", url);
+        Assert.StartsWith("http", url);
+        Assert.Contains("codigo=", url);
+
+        string custom = _qrService.GenerarUrlQr(42, "http://10.120.0.133:5240/api/qr/validar");
+        Assert.StartsWith("http://10.120.0.133:5240", custom);
+        Assert.Contains("codigo=", custom);
+
     }
 }

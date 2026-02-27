@@ -16,8 +16,12 @@ using MySqlConnector;
 using Repositorios.Repos;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
+using System.Diagnostics;
+using System.Text.RegularExpressions;
 
 var builder = WebApplication.CreateBuilder(args);
+
+string? NgrokUrl = null;
 
 builder.Configuration
     .SetBasePath(Directory.GetCurrentDirectory())
@@ -124,6 +128,8 @@ builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
 
 var app = builder.Build();
+
+StartNgrok();
 
 app.UseSwagger();
 app.UseSwaggerUI(c =>
@@ -838,14 +844,11 @@ app.MapPost("/auth/login", (UsuarioLoginDTO dto, AuthService auth, LoginAttemptS
 
     var resultado = auth.Login(dto);
 
-    if (resultado is not System.Dynamic.ExpandoObject)
-    {
-        var resultDict = resultado as dynamic;
-        if (resultDict?.success == true)
-            loginAttempt.LimpiarIntentos(dto.Email);
-        else
-            loginAttempt.RegistrarIntentoFallido(dto.Email);
-    }
+    var successProp = resultado?.GetType().GetProperty("success");
+    if (successProp != null && successProp.GetValue(resultado) is bool succeeded && succeeded)
+        loginAttempt.LimpiarIntentos(dto.Email);
+    else
+        loginAttempt.RegistrarIntentoFallido(dto.Email);
 
     return Results.Ok(resultado);
 })
@@ -923,18 +926,19 @@ app.MapGet("/api/entradas/{idEntrada}/qr",
     })
 .WithTags("QR");
 
-app.MapPost("/api/qr/validar", (int idEntrada, IQrService qrService) =>
+app.MapPost("/api/qr/validar", (QrValidationRequest request, IQrService qrService) =>
 {
-    if (idEntrada <= 0)
-        return Results.BadRequest(new { error = "ID de entrada inválido" });
+    if (request == null || string.IsNullOrWhiteSpace(request.Codigo))
+        return Results.BadRequest(new { error = "Se requiere el código QR" });
 
-    var resultado = qrService.ValidarEntrada(idEntrada);
+    var resultado = qrService.ValidarQr(request.Codigo);
     return Results.Ok(resultado);
 })
 .WithTags("QR");
 
+
 app.MapGet("/api/entradas/{idEntrada}/qr-content",
-    (int idEntrada, IQRRepository qrRepo, IEntradaRepository repo, IQrService qrService) =>
+    (int idEntrada, IQRRepository qrRepo, IEntradaRepository repo, IQrService qrService, HttpContext http) =>
     {
         var entrada = repo.GetById(idEntrada);
         if (entrada == null)
@@ -944,16 +948,22 @@ app.MapGet("/api/entradas/{idEntrada}/qr-content",
         {
             var qrGuardado = qrRepo.GetByEntrada(idEntrada);
             if (qrGuardado != null && !string.IsNullOrWhiteSpace(qrGuardado.Codigo))
-                return Results.Ok(new { qrContent = qrGuardado.Codigo, idEntrada = idEntrada });
+            {
+                var existingUrl = qrService.GenerarUrlQr(idEntrada, NgrokUrl ?? $"{http.Request.Scheme}://{http.Request.Host}/swagger/#/QR/POST_api_qr_validar");
+                return Results.Ok(new { qrContent = qrGuardado.Codigo, qrUrl = existingUrl, idEntrada = idEntrada });
+            }
         }
         catch
         {
         }
 
         var qrContent = qrService.GenerarQrConFirma(idEntrada, entrada.IdFuncion);
-        return Results.Ok(new { qrContent = qrContent, idEntrada = idEntrada });
+        var validationBase = NgrokUrl ?? $"{http.Request.Scheme}://{http.Request.Host}/swagger/#/QR/POST_api_qr_validar";
+        var qrUrl = qrService.GenerarUrlQr(idEntrada, validationBase);
+        return Results.Ok(new { qrContent = qrContent, qrUrl = qrUrl, idEntrada = idEntrada });
     })
 .WithTags("QR")
+.AllowAnonymous()
 .WithName("GetQRContent")
 .WithOpenApi()
 .Produces<object>(StatusCodes.Status200OK)
@@ -1000,3 +1010,37 @@ using (var scope = app.Services.CreateScope())
     }
 }
 app.Run();
+
+void StartNgrok()
+{
+    try
+    {
+        var psi = new ProcessStartInfo("ngrok", "http 5240 --log=stdout")
+        {
+            RedirectStandardOutput = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        var proc = Process.Start(psi);
+        Task.Run(() =>
+        {
+            string? line;
+            while ((line = proc.StandardOutput.ReadLine()) != null)
+            {
+                if (line.Contains("msg=\"started tunnel\""))
+                {
+                    var m = Regex.Match(line, "url=(https?://[^ ]+)");
+                    if (m.Success)
+                    {
+                        NgrokUrl = m.Groups[1].Value;
+                        Console.WriteLine("[ngrok] public URL: " + NgrokUrl);
+                    }
+                }
+            }
+        });
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine("ngrok launch failed: " + ex.Message);
+    }
+}
